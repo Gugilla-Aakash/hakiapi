@@ -12,7 +12,7 @@ Authentication · OAuth 2.0 · Retries · **Predictive Rate-Limit Governor** · 
 [![CI](https://github.com/Gugilla-Aakash/hakiapi/actions/workflows/ci.yml/badge.svg)](https://github.com/Gugilla-Aakash/hakiapi/actions/workflows/ci.yml)
 [![Ruff](https://img.shields.io/badge/lint-ruff-blue?style=for-the-badge)](https://docs.astral.sh/ruff/)
 [![Coverage](https://img.shields.io/badge/coverage-85%25+-success?style=for-the-badge)](#testing)
-[![Tests](https://img.shields.io/badge/tests-526_passing-success?style=for-the-badge)](#testing)
+[![Tests](https://img.shields.io/badge/tests-573_passing-success?style=for-the-badge)](#testing)
 [![Typing](https://img.shields.io/badge/typing-fully_typed-blue?style=for-the-badge)](#features)
 [![Async](https://img.shields.io/badge/async-httpx_powered-9cf?style=for-the-badge)](#async-client-core-async_base_clientpy)
 [![Resilience](https://img.shields.io/badge/resilience-circuit_breaker_%2B_governor-orange?style=for-the-badge)](#resilience-built-in-not-bolted-on)
@@ -36,6 +36,7 @@ Authentication · OAuth 2.0 · Retries · **Predictive Rate-Limit Governor** · 
 - [✨ Features](#-features)
 - [Installation](#installation)
 - [Quick Start](#quick-start)
+- [AI Tools & MCP Servers](#ai-tools--mcp-servers)
 - [Resilience: Built In, Not Bolted On](#resilience-built-in-not-bolted-on)
 - [Core Concepts](#core-concepts)
 - [Bundled Clients](#bundled-clients)
@@ -141,13 +142,24 @@ Requires **Python 3.10+**. Core dependencies are `requests>=2.32.0` and `urllib3
 pip install hakiapi[async]
 ```
 
+Optional AI exports and MCP servers are available in this checkout:
+
+```bash
+pip install -e ".[ai]"       # OpenAI/Anthropic schemas and validated dispatch
+pip install -e ".[mcp]"      # Schemas + official MCP SDK (stdio and HTTP)
+pip install -e ".[async,mcp]" # Async clients with MCP
+```
+
+The core installation does not require Pydantic, an LLM SDK, or the MCP SDK.
+
 For development (tests, lint, types, security):
 
 ```bash
 pip install -e ".[dev,async]"
 ```
 
-`dev` includes `pytest`, `pytest-asyncio`, `pytest-cov`, `ruff`, `mypy`, `bandit[toml]`, `pip-audit`, `httpx`.
+`dev` includes `pytest`, `pytest-asyncio`, `pytest-cov`, `ruff`, `mypy`,
+`bandit[toml]`, `pip-audit`, `httpx`, `pydantic`, `mcp`, and `jsonschema`.
 
 📖 Full API reference and guides: **[hakiapi-docs.hakiapi.workers.dev](https://hakiapi-docs.hakiapi.workers.dev/docs/installation)**
 
@@ -289,6 +301,114 @@ shown above. The requests authentication strategies are synchronous; they are
 not httpx authentication adapters.
 
 ---
+
+## AI Tools & MCP Servers
+
+These features are **unreleased** and available from this checkout. Existing
+HTTP clients and retry defaults are unchanged. Exporting schemas or constructing
+a server makes no API calls and does not open a listener.
+
+### One-line provider exports
+
+```python
+import os
+from hakiapi import GitHubClient
+
+with GitHubClient(token=os.environ.get("GITHUB_TOKEN")) as client:
+    selected = ["get_user", "get_user_repos"]
+    openai_tools = client.as_openai_tools(include=selected)
+    anthropic_tools = client.as_anthropic_tools(include=selected)
+    chat_tools = client.as_openai_tools(include=selected, api="chat_completions")
+```
+
+OpenAI exports default to the flat Responses API function format; select
+`api="chat_completions"` for the nested `function` format. Anthropic exports use
+`name`, `description`, and `input_schema`. Annotations and docstrings supply the
+schema and description, with Python defaults and required arguments preserved.
+OpenAI definitions explicitly use `strict=False` so optional arguments retain
+their Python semantics. The local dispatcher still validates arguments before
+calling the endpoint. No OpenAI or Anthropic SDK/API key is needed for exporting.
+
+Support includes JSON primitives, lists, dictionaries, unions/optional values,
+`Literal`, enums, `Annotated`/Pydantic fields, dataclasses, Pydantic models, and
+`typing_extensions.TypedDict`. Unresolvable or unsupported annotations fail with
+the endpoint name so they can be corrected or excluded.
+
+Schema exports describe tools; the application executes the model's tool calls:
+
+```python
+# Inside the client context above, after receiving a model tool call:
+result = client.call_tool(
+    "get_user", {"username": "Gugilla-Aakash"}, include=selected,
+)
+# For AsyncBaseAPIClient endpoints, or async application code:
+# result = await client.acall_tool(tool_name, arguments, include=selected)
+```
+
+Pass the same `include`/`exclude` selections when exporting and dispatching.
+Only selected endpoints can be called. Sync API calls run in a worker thread
+when invoked with `acall_tool()` or through MCP. The original client handles
+auth, refresh, retries, governor pacing, circuit breaking, and pagination.
+
+### One-line MCP server export
+
+```python
+import os
+from hakiapi import GitHubClient
+
+with GitHubClient(token=os.environ.get("GITHUB_TOKEN")) as client:
+    client.to_mcp_server(include=["get_user", "get_user_repos"]).run()
+```
+
+`run()` uses stdio for local MCP applications. For Streamable HTTP:
+
+```python
+with GitHubClient(token=os.environ.get("GITHUB_TOKEN")) as client:
+    server = client.to_mcp_server(
+        "GitHub", include=["get_user", "get_user_repos"],
+        host="127.0.0.1", port=8000,
+    )
+    server.run(transport="streamable-http")  # MCP endpoint: /mcp
+    # Or serve server.streamable_http_app() while keeping the client open.
+```
+
+Keep the client open for the server's entire lifetime. The returned server uses
+the official SDK's maintained 1.x FastMCP API (`mcp>=1.28,<2`) and accepts native
+FastMCP settings, including server auth and transport security. Upstream API
+credentials authenticate outgoing API calls; they **do not authenticate incoming
+MCP users**. Configure MCP authorization and TLS before exposing it publicly;
+the example binds to loopback. Stdio server programs must reserve stdout for the
+protocol and send application logs to stderr.
+
+### Discovery, resources, and pagination
+
+- Public endpoint methods, including writes, are discovered automatically. Use
+  `include` or `exclude` to choose the methods your application should expose.
+  Bare transport helpers (`get`, `post`, etc.), lifecycle methods, private
+  methods, session objects, auth objects, and properties are excluded.
+- Nested resources follow the bundled clients' `_client`/`client` reference
+  convention. `gmail.messages.list` becomes `messages__list`; filters accept
+  either `"messages.list"` or `"messages__list"`. A bare `BaseAPIClient` without
+  endpoint methods exports an empty list; subclasses define their typed routes.
+- Explicit method parameters become tool arguments. Transport `**kwargs` are
+  omitted, keeping implicit headers, auth, and raw-response controls out of tools.
+  Add typed endpoint parameters when an API query option should be exposed.
+- Generator results use `{"items": [...], "truncated": false}`. Set
+  `max_items=` on the MCP server or dispatcher (default: 1000). At most one
+  additional item is read to detect truncation; iterators are closed after
+  completion, truncation, or cancellation. The client stays open. Ordinary lists
+  and dictionaries retain their JSON shape. This is an item limit, not a request
+  or response-size limit; expose `max_pages` on endpoints that need a page limit.
+- MCP results include JSON text plus `structuredContent={"result": ...}`.
+  Upstream exception details and credentials are omitted from MCP error results;
+  local dispatch preserves the original API exception types.
+
+Runnable examples: [provider schemas](examples/example_ai_tools.py) and
+[stdio/HTTP MCP server](examples/example_mcp_server.py).
+
+Protocol references: [OpenAI function tools](https://developers.openai.com/api/docs/guides/function-calling),
+[Anthropic tool definitions](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools),
+and the [official MCP Python SDK](https://py.sdk.modelcontextprotocol.io/v1/).
 
 ## Resilience: Built In, Not Bolted On
 
@@ -859,7 +979,7 @@ bandit -r hakiapi -q
 pip-audit
 ```
 
-* ✅ **526 tests passing, 95.48% coverage (gate ≥85%)** — tests verified locally on Python 3.11, 3.12, and 3.14, with coverage measured on 3.14; CI runs matrix `3.10–3.14` via `.github/workflows/ci.yml`
+* ✅ **573 tests passing, 95.39% coverage (gate ≥85%)** — tests verified locally on Python 3.11, 3.12, and 3.14, with coverage measured on 3.14; CI runs matrix `3.10–3.14` via `.github/workflows/ci.yml`
 * ✅ Lint: moderate Ruff (`E,F,I,UP,B,SIM`, line-length 88, py310) + `ruff format`; auto-fix locally with `ruff check --fix` + `ruff format`, CI enforces `--check` fail
 * ✅ Types: `mypy hakiapi` clean (`asyncio_mode=strict` for tests)
 * ✅ Security: `bandit` clean (2 `nosec` false positives: `B311` retry jitter in `async_base_client.py`, `B105` public OAuth URL in `oauth/google.py`); `pip-audit` in CI

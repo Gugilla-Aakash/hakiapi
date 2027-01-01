@@ -51,6 +51,21 @@ jobs:
       - name: Run tests with coverage
         run: pytest
 
+  integration-compatibility:
+    name: AI/MCP minimum dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install minimum AI/MCP dependencies
+        run: >-
+          python -m pip install ".[mcp,async]" pytest pytest-asyncio pytest-cov
+          responses jsonschema "pydantic==2.11.0" "mcp==1.28.0"
+      - name: Test schemas and real MCP transports
+        run: pytest tests/test_tool_exports.py tests/test_mcp_export.py --no-cov
+
   mypy:
     name: Mypy type check
     runs-on: ubuntu-latest
@@ -88,7 +103,7 @@ jobs:
         run: bandit -r hakiapi -q
 
       - name: Install runtime dependencies to audit
-        run: python -m pip install ".[async]"
+        run: python -m pip install ".[async,ai,mcp]"
 
       - name: Run pip-audit
         run: pip-audit

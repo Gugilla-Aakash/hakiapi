@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Optional AI tool exports on sync/async clients: `as_openai_tools()` (Responses
+  and Chat Completions formats) and `as_anthropic_tools()`.
+- `to_mcp_server()` using the official MCP SDK, with stdio, Streamable HTTP, and
+  ASGI deployment support. Existing clients retain ownership of authentication
+  and request protections; server authentication is configured separately.
+- Typed argument validation, endpoint/resource discovery, include/exclude
+  selections, and sync/async tool dispatch with bounded pagination results.
+- Separate `ai` and `mcp` extras; core imports and installations stay independent.
+- Protocol tests with real MCP clients, stdio, and Streamable HTTP, plus optional
+  dependency isolation checks and runnable AI/MCP examples.
 - Lazy `async_paginate()` with shared sync/async page parsing and response cleanup.
 - Explicit `allowed_methods` retry policy on both client constructors;
   sync clients also expose `max_retries` and `backoff_factor`.
@@ -26,9 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `invalid_grant`; refresh calls through one flow instance are serialized.
 - Link pagination resolves base paths correctly and rejects links outside the
   client's origin/base path. Invalid response bodies are no longer printed.
-- Test suite: 526 passing on local Python 3.11, 3.12, and 3.14;
-  95.48% coverage on Python 3.14.
-- CI dependency auditing now installs the project's async runtime dependencies.
+- Test suite: 573 passing on local Python 3.11, 3.12, and 3.14;
+  95.39% coverage on Python 3.14.
+- CI dependency auditing now installs async and optional AI/MCP dependencies.
 
 ### Fixed
 - Declare the required `typing_extensions` runtime dependency.

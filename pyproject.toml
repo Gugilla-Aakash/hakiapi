@@ -46,6 +46,13 @@ classifiers = [
 async = [
     "httpx>=0.27.0",
 ]
+ai = [
+    "pydantic>=2.11,<3",
+]
+mcp = [
+    "pydantic>=2.11,<3",
+    "mcp>=1.28,<2",
+]
 dev = [
     "pytest",
     "pytest-asyncio",
@@ -56,6 +63,9 @@ dev = [
     "bandit[toml]",
     "pip-audit",
     "httpx>=0.27.0",
+    "pydantic>=2.11,<3",
+    "mcp>=1.28,<2",
+    "jsonschema>=4",
 ]
 
 [tool.setuptools.package-data]
@@ -101,3 +111,7 @@ ignore_missing_imports = true
 
 [tool.bandit]
 exclude_dirs = ["tests"]
+
+[[tool.mypy.overrides]]
+module = ["mcp.*"]
+follow_imports = "skip"

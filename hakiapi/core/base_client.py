@@ -19,11 +19,12 @@ from .exceptions import (
 )
 from .governor import PredictiveGovernor
 from .retry import create_retry_adapter
+from .tool_exports import ToolExportMixin
 
 T = TypeVar("T", bound="BaseAPIClient")
 
 
-class BaseAPIClient:
+class BaseAPIClient(ToolExportMixin):
     def __init__(
         self,
         base_url: str,

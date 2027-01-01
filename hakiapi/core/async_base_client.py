@@ -28,6 +28,7 @@ from .exceptions import (
 )
 from .governor import PredictiveGovernor
 from .retry import normalize_retry_methods
+from .tool_exports import ToolExportMixin
 
 T = TypeVar("T", bound="AsyncBaseAPIClient")
 
@@ -37,7 +38,7 @@ _RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 _MAX_RETRY_AFTER_SECONDS = 300.0  # clamp ceiling regardless of what server sends
 
 
-class AsyncBaseAPIClient:
+class AsyncBaseAPIClient(ToolExportMixin):
     def __init__(
         self,
         base_url: str,
