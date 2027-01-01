@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import random
-import time
+from collections.abc import Collection
 from types import TracebackType
 from typing import Any, TypeVar
 from urllib.parse import urlsplit
@@ -17,7 +17,7 @@ except ImportError as _httpx_exc:
     ) from _httpx_exc
 from typing_extensions import Self
 
-from .circuit_breaker import CircuitBreaker, CircuitOpenError, CircuitState
+from .circuit_breaker import CircuitBreaker, _Permit
 from .exceptions import (
     AuthenticationError,
     ClientError,
@@ -27,6 +27,7 @@ from .exceptions import (
     ServerError,
 )
 from .governor import PredictiveGovernor
+from .retry import normalize_retry_methods
 
 T = TypeVar("T", bound="AsyncBaseAPIClient")
 
@@ -50,10 +51,12 @@ class AsyncBaseAPIClient:
         enable_circuit_breaker: bool = True,
         governor: PredictiveGovernor | None = None,
         enable_governor: bool = True,
+        allowed_methods: Collection[str] | None = None,
     ) -> None:
         self.base_url = self._validate_base_url(base_url)
         self.timeout = timeout
         self.max_retries = max(0, max_retries)
+        self.allowed_methods = normalize_retry_methods(allowed_methods)
         self.backoff_factor = max(0.0, backoff_factor)
         self.max_response_bytes = max_response_bytes
 
@@ -149,6 +152,24 @@ class AsyncBaseAPIClient:
     async def _request(
         self, method: str, endpoint: str, raw_response: bool = False, **kwargs: Any
     ) -> Any:
+        breaker = self.circuit_breaker
+        permit = breaker.acquire() if breaker else None
+        try:
+            return await self._request_with_permit(
+                method, endpoint, raw_response, permit, **kwargs
+            )
+        finally:
+            if breaker and permit:
+                breaker.release(permit)
+
+    async def _request_with_permit(
+        self,
+        method: str,
+        endpoint: str,
+        raw_response: bool,
+        permit: _Permit | None,
+        **kwargs: Any,
+    ) -> Any:
         method = method.upper()
         if method not in _ALLOWED_METHODS:
             raise ValueError(f"Unsupported HTTP method: {method!r}")
@@ -156,20 +177,12 @@ class AsyncBaseAPIClient:
         safe_endpoint = self._validate_endpoint(endpoint)
         request_timeout = kwargs.pop("timeout", self.timeout)
 
+        retryable = self.allowed_methods is None or method in self.allowed_methods
+        retries = self.max_retries if retryable else 0
         attempt = 0
         last_exc: Exception | None = None
 
         while True:
-            # 1. Pre-Flight Circuit Check: Fast-fail if downstream service is down
-            if self.circuit_breaker and self.circuit_breaker.state == CircuitState.OPEN:
-                cooldown_left = self.circuit_breaker.recovery_timeout - (
-                    time.monotonic() - self.circuit_breaker._last_failure_time
-                )
-                raise CircuitOpenError(
-                    message=f"Circuit breaker is OPEN for {self.base_url}.",
-                    retry_after=max(0.0, cooldown_left),
-                )
-
             # 2. Pre-Flight Rate-Limit Governor Check: Local async sleep pacing
             if self.governor:
                 wait_time = self.governor.get_wait_time(self.base_url)
@@ -185,24 +198,24 @@ class AsyncBaseAPIClient:
                     **kwargs,
                 )
             except httpx.TimeoutException as e:
-                if self.circuit_breaker:
-                    self.circuit_breaker._on_failure()
                 last_exc = RequestTimeoutError(
                     message="Request timed out.",
                     timeout_duration=float(request_timeout)
                     if request_timeout
                     else None,
                 )
-                if attempt >= self.max_retries:
+                if attempt >= retries:
+                    if self.circuit_breaker and permit:
+                        self.circuit_breaker.release(permit, success=False)
                     raise last_exc from e
                 await self._sleep_backoff(attempt)
                 attempt += 1
                 continue
             except httpx.RequestError as e:
-                if self.circuit_breaker:
-                    self.circuit_breaker._on_failure()
                 last_exc = HakiAPIError(message=str(e))
-                if attempt >= self.max_retries:
+                if attempt >= retries:
+                    if self.circuit_breaker and permit:
+                        self.circuit_breaker.release(permit, success=False)
                     raise last_exc from e
                 await self._sleep_backoff(attempt)
                 attempt += 1
@@ -212,17 +225,8 @@ class AsyncBaseAPIClient:
             if self.governor:
                 self.governor.update_from_headers(self.base_url, dict(response.headers))
 
-            # 5. Track Circuit State based on Status Code
-            if response.status_code >= 500:
-                if self.circuit_breaker:
-                    self.circuit_breaker._on_failure()
-            else:
-                # 4xx or 2xx means the server is actively responding
-                if self.circuit_breaker:
-                    self.circuit_breaker._on_success()
-
             # 6. Retry Logic for specific statuses (429, 50x)
-            if response.status_code in _RETRYABLE_STATUS and attempt < self.max_retries:
+            if response.status_code in _RETRYABLE_STATUS and attempt < retries:
                 retry_after = self._parse_retry_after(response)
                 await response.aclose()
                 if retry_after is not None:
@@ -232,6 +236,8 @@ class AsyncBaseAPIClient:
                 attempt += 1
                 continue
 
+            if self.circuit_breaker and permit:
+                self.circuit_breaker.release(permit, success=response.status_code < 500)
             return await self._handle_response(response, raw_response)
 
     async def _sleep_backoff(self, attempt: int) -> None:
@@ -278,11 +284,9 @@ class AsyncBaseAPIClient:
 
         # Reject unusually large responses
         content_length = response.headers.get("Content-Length")
-        body_len = (
-            int(content_length)
-            if content_length and content_length.isdigit()
-            else len(response.content)
-        )
+        body_len = len(response.content)
+        if content_length and content_length.isdigit():
+            body_len = max(body_len, int(content_length))
         if body_len > self.max_response_bytes:
             raise HakiAPIError(
                 message=(

@@ -8,11 +8,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Coverage hardening for README/profile checks, OAuth redirect handler,
-  and the `governer` deprecation shim.
+- Lazy `async_paginate()` with shared sync/async page parsing and response cleanup.
+- Explicit `allowed_methods` retry policy on both client constructors;
+  sync clients also expose `max_retries` and `backoff_factor`.
+- Automatic OAuth refresh and `allow_interactive=False` for background services.
+- A `py.typed` marker and isolated wheel installation checks in CI.
+- Regression tests for transport retries, concurrent recovery, cancellation,
+  OAuth refresh lifecycle, and pagination parity.
 
 ### Changed
-- Test suite now at 382 passing / 93.25% coverage; README stats synced.
+- Preserve existing retry defaults, including POST/PATCH. The new
+  `allowed_methods=DEFAULT_RETRY_METHODS` option restricts retries to idempotent
+  methods; `None` retains all supported methods, and an empty collection allows none.
+- Both clients count one circuit failure per logical call after retries finish.
+  HALF_OPEN admits one probe, releases abandoned probes, and ignores stale results.
+- OAuth refresh failures preserve credentials except for a definitive
+  `invalid_grant`; refresh calls through one flow instance are serialized.
+- Link pagination resolves base paths correctly and rejects links outside the
+  client's origin/base path. Invalid response bodies are no longer printed.
+- Test suite: 526 passing on local Python 3.11, 3.12, and 3.14;
+  95.48% coverage on Python 3.14.
+- CI dependency auditing now installs the project's async runtime dependencies.
+
+### Fixed
+- Declare the required `typing_extensions` runtime dependency.
+- Prevent malformed refresh responses from overwriting saved credentials.
+- Reject invalid initial OAuth responses before saving credentials, with typed errors.
+- Enforce the async response-size guard against decoded bodies, including gzip.
+- Reject encoded traversal segments in pagination links.
+- Ignore local browser artifacts and include examples in lint/format checks.
+- Preserve OAuthFlowError's positional and keyword exception constructor.
+- Use SPDX license metadata supported by current build tools.
 
 ## [2.1.6] - 2026-09-21
 

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import math
 import secrets
+import threading
 import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -22,6 +24,17 @@ class OAuthFlowError(HakiAPIError):
     denies consent, the redirect never arrives, or Google's token
     endpoint rejects the exchange.
     """
+
+    def __init__(
+        self,
+        message: str,
+        status_code: int | None = None,
+        response: Any | None = None,
+        *,
+        error_code: str | None = None,
+    ) -> None:
+        super().__init__(message, status_code=status_code, response=response)
+        self.error_code = error_code
 
 
 class _CallbackHandler(BaseHTTPRequestHandler):
@@ -90,6 +103,7 @@ class GoogleOAuthFlow:
         redirect_port: int = 8765,
         auth_uri: str = GOOGLE_AUTH_URI,
         token_uri: str = GOOGLE_TOKEN_URI,
+        allow_interactive: bool = True,
     ) -> None:
         self.client_id = client_id
         self.client_secret = client_secret
@@ -99,6 +113,8 @@ class GoogleOAuthFlow:
         self.redirect_uri = f"http://localhost:{redirect_port}/"
         self.auth_uri = auth_uri
         self.token_uri = token_uri
+        self.allow_interactive = allow_interactive
+        self._token_lock = threading.Lock()
 
     def build_auth_url(self, state: str) -> str:
         """Construct the Google consent-screen URL for this flow."""
@@ -176,11 +192,39 @@ class GoogleOAuthFlow:
                 f"Token exchange failed ({response.status_code}): {response.text}"
             )
 
-        return self._token_from_payload(response.json())
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise OAuthFlowError("Token exchange returned an invalid payload.") from exc
+        return self._token_from_payload(payload)
 
     def _token_from_payload(self, payload: dict[str, Any]) -> OAuthToken:
         """Map a raw Google token-endpoint JSON payload onto our OAuthToken."""
-        expires_in = payload.get("expires_in")
+        try:
+            if (
+                not isinstance(payload, dict)
+                or not isinstance(payload.get("access_token"), str)
+                or not payload["access_token"].strip()
+            ):
+                raise ValueError("Missing access token")
+            expires_in = payload.get("expires_in")
+            if expires_in is not None:
+                if isinstance(expires_in, bool):
+                    raise ValueError("Invalid token lifetime")
+                expires_in = float(expires_in)
+                if not math.isfinite(expires_in) or expires_in <= 0:
+                    raise ValueError("Invalid token lifetime")
+            if payload.get("refresh_token") is not None and (
+                not isinstance(payload["refresh_token"], str)
+                or not payload["refresh_token"].strip()
+            ):
+                raise ValueError("Invalid refresh token")
+            if payload.get("scope") is not None and not isinstance(
+                payload["scope"], str
+            ):
+                raise ValueError("Invalid scope")
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise OAuthFlowError("Token exchange returned an invalid payload.") from exc
         expires_at = time.time() + expires_in if expires_in is not None else None
 
         granted_scope = payload.get("scope")
@@ -225,18 +269,40 @@ class GoogleOAuthFlow:
         return result
 
     def get_token(self, force: bool = False) -> OAuthToken:
-        """
-        Return a usable token, running the interactive browser flow
-        only when nothing valid is already saved.
+        """Return a cached token, silently refresh, or request interactive consent.
 
-        This does not refresh an expired-but-refreshable token itself —
-        that's a job for a dedicated refresh routine sitting alongside
-        the TokenStore — it simply re-runs the full consent flow when
-        the stored token (if any) is missing or expired.
+        Calls through this flow instance are serialized to prevent duplicate
+        refreshes. Transient refresh failures propagate without discarding tokens.
+        An invalid grant clears storage and falls back to consent only when
+        allow_interactive=True. force=True skips both cache and refresh.
         """
-        if not force:
-            existing = self.store.get_token()
-            if existing is not None and not existing.is_expired:
-                return existing
+        # Local import avoids the refresh module's OAuthFlowError dependency cycle.
+        from .refresh import refresh_access_token
 
-        return self.authorize()
+        with self._token_lock:
+            if not force:
+                existing = self.store.get_token()
+                if existing is not None:
+                    if not existing.is_expired:
+                        return existing
+                    if existing.refresh_token:
+                        try:
+                            return refresh_access_token(
+                                existing,
+                                self.client_id,
+                                self.client_secret,
+                                self.store,
+                                token_uri=self.token_uri,
+                            )
+                        except OAuthFlowError as exc:
+                            if (
+                                exc.error_code != "invalid_grant"
+                                or not self.allow_interactive
+                            ):
+                                raise
+            if not self.allow_interactive:
+                raise OAuthFlowError(
+                    "Interactive authorization is disabled; authorize this account "
+                    "interactively before using it in a background process."
+                )
+            return self.authorize()

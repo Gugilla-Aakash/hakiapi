@@ -15,7 +15,7 @@ import pytest
 from requests.adapters import HTTPAdapter
 from urllib3.util import Retry
 
-from hakiapi.core.retry import create_retry_adapter
+from hakiapi.core.retry import DEFAULT_RETRY_METHODS, create_retry_adapter
 
 DEFAULT_STATUS_FORCELIST = [429, 500, 502, 503, 504]
 
@@ -51,10 +51,18 @@ def test_default_status_forcelist():
     assert adapter.max_retries.status_forcelist == DEFAULT_STATUS_FORCELIST
 
 
-def test_default_allowed_methods_is_none():
-    # None means "retry on all HTTP methods", i.e. no method filtering.
-    adapter = create_retry_adapter()
-    assert adapter.max_retries.allowed_methods is None
+def test_default_preserves_legacy_write_retries():
+    retry = create_retry_adapter().max_retries
+    assert retry.is_retry("GET", 503)
+    assert retry.is_retry("POST", 503)
+    assert retry.is_retry("PATCH", 429)
+
+
+def test_idempotent_policy_excludes_writes():
+    retry = create_retry_adapter(allowed_methods=DEFAULT_RETRY_METHODS).max_retries
+    assert retry.is_retry("GET", 503)
+    assert not retry.is_retry("POST", 503)
+    assert not retry.is_retry("PATCH", 429)
 
 
 def test_raise_on_status_is_always_false():

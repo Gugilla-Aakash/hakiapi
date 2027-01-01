@@ -2,6 +2,7 @@
 Handles the OAuth 2.0 token refresh lifecycle.
 """
 
+import math
 import time
 from typing import Any
 
@@ -46,19 +47,57 @@ def refresh_access_token(
         ) from e
 
     if not response.ok:
-        # Wipe revoked token so next attempt forces a fresh login.
-        store.delete_token()
+        try:
+            error_payload = response.json()
+        except ValueError:
+            error_payload = {}
+        error_code = (
+            error_payload.get("error") if isinstance(error_payload, dict) else None
+        )
+        # Only a definitive invalid_grant invalidates credentials. Outages,
+        # throttling, malformed responses and client configuration errors do not.
+        revoked = response.status_code in (400, 401) and error_code == "invalid_grant"
+        if revoked:
+            store.delete_token()
         raise OAuthFlowError(
-            f"Token refresh failed ({response.status_code}). Token revoked or expired. "
-            f"Response: {response.text}"
+            f"Token refresh failed ({response.status_code})."
+            + (
+                " Refresh grant was revoked or expired."
+                if revoked
+                else " Saved token retained."
+            ),
+            status_code=response.status_code,
+            error_code="invalid_grant" if revoked else None,
         )
 
-    payload: dict[str, Any] = response.json()
+    try:
+        payload: dict[str, Any] = response.json()
+        if (
+            not isinstance(payload, dict)
+            or not isinstance(payload.get("access_token"), str)
+            or not payload["access_token"]
+        ):
+            raise ValueError("Missing access token")
+        expires_in = payload.get("expires_in")
+        if expires_in is not None:
+            expires_in = float(expires_in)
+            if not math.isfinite(expires_in) or expires_in <= 0:
+                raise ValueError("Invalid token lifetime")
+        if "refresh_token" in payload and (
+            not isinstance(payload["refresh_token"], str)
+            or not payload["refresh_token"]
+        ):
+            raise ValueError("Invalid refresh token")
+        if "scope" in payload and not isinstance(payload["scope"], str):
+            raise ValueError("Invalid scope")
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise OAuthFlowError(
+            "Token refresh returned an invalid payload. Saved token retained."
+        ) from exc
 
     new_refresh_token = payload.get("refresh_token", token.refresh_token)
 
     # Calculate the exact timestamp when this new access token will die
-    expires_in = payload.get("expires_in")
     expires_at = time.time() + expires_in if expires_in is not None else None
 
     granted_scope = payload.get("scope")

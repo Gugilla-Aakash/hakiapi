@@ -74,6 +74,7 @@ class TestRefreshErrorHandling:
         mock_response.ok = False
         mock_response.status_code = 400
         mock_response.text = '{"error": "invalid_grant"}'
+        mock_response.json.return_value = {"error": "invalid_grant"}
         mock_post.return_value = mock_response
 
         with pytest.raises(OAuthFlowError, match="Token refresh failed"):

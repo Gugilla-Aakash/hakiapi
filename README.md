@@ -12,7 +12,7 @@ Authentication · OAuth 2.0 · Retries · **Predictive Rate-Limit Governor** · 
 [![CI](https://github.com/Gugilla-Aakash/hakiapi/actions/workflows/ci.yml/badge.svg)](https://github.com/Gugilla-Aakash/hakiapi/actions/workflows/ci.yml)
 [![Ruff](https://img.shields.io/badge/lint-ruff-blue?style=for-the-badge)](https://docs.astral.sh/ruff/)
 [![Coverage](https://img.shields.io/badge/coverage-85%25+-success?style=for-the-badge)](#testing)
-[![Tests](https://img.shields.io/badge/tests-382_passing-success?style=for-the-badge)](#testing)
+[![Tests](https://img.shields.io/badge/tests-526_passing-success?style=for-the-badge)](#testing)
 [![Typing](https://img.shields.io/badge/typing-fully_typed-blue?style=for-the-badge)](#features)
 [![Async](https://img.shields.io/badge/async-httpx_powered-9cf?style=for-the-badge)](#async-client-core-async_base_clientpy)
 [![Resilience](https://img.shields.io/badge/resilience-circuit_breaker_%2B_governor-orange?style=for-the-badge)](#resilience-built-in-not-bolted-on)
@@ -53,7 +53,26 @@ Authentication · OAuth 2.0 · Retries · **Predictive Rate-Limit Governor** · 
 
 ## What's New in v2.1.x
 
-Current release: **v2.1.6** (`pip install -U hakiapi`).
+Published version in package metadata: **v2.1.6**. The core improvements below
+are **unreleased changes in this checkout**; install with `pip install -e ".[dev,async]"`
+to try them. A PyPI installation may not include these changes yet.
+
+**Unreleased compatibility notes:**
+
+- Existing retry defaults are preserved, including POST/PATCH. Both client
+  constructors and `create_retry_adapter()` accept `allowed_methods`; pass
+  `DEFAULT_RETRY_METHODS` from `hakiapi.core.retry` to restrict retries to
+  idempotent methods. `None` retains retries for all supported methods, and an
+  empty collection disables retries for every method. Retry writes only when
+  the endpoint can safely replay them.
+- Both clients count one circuit failure per logical call after its retries finish.
+  Only one recovery probe can run at a time; cancelled probes release their slot.
+- `GoogleOAuthFlow.get_token()` now silently refreshes expired tokens when possible.
+  Set `allow_interactive=False` on the flow for background services.
+- `async_paginate()` adds lazy async pagination. Both paginators reject Link targets
+  outside the client's origin/base path and resolve paths relative to that base.
+- Runtime typing dependencies and the `py.typed` marker are included in the package.
+
 
 | New in | Feature | What you get |
 |---|---|---|
@@ -64,7 +83,7 @@ Current release: **v2.1.6** (`pip install -U hakiapi`).
 | v2.1.5 | 🔧 **Governor rename (with shim)** | `hakiapi.core.governer` (typo) → `hakiapi.core.governor`. Old path still works via `DeprecationWarning` shim; new code should use `hakiapi.core.governor`. |
 | v2.1.6 | 🛡️ **Quality pipeline (`ci.yml`)** | Moderate Ruff (`E,F,I,UP,B,SIM`, 88, py310) + `ruff format`, pytest matrix `3.10–3.14`, coverage gate `≥85%` (382 passed, 93.25%), `mypy`, `bandit` + `pip-audit`. Local auto-fix via `ruff check --fix` + `ruff format`; CI enforces with `--check` fail. |
 
-> Upgrading from ≤ v2.1.4? Only change needed is the governor import if you referenced the old typo'd path — everything else is backward compatible.
+> Upgrading from ≤ v2.1.4? Update the old `governer` import to `governor` and review the unreleased compatibility notes above.
 
 ---
 
@@ -95,12 +114,12 @@ HakiAPI extracts all of that into one reusable core (`BaseAPIClient` / `AsyncBas
 | Feature | Details |
 |---|---|
 | 🔐 **Interactive OAuth 2.0 Flow** | `GoogleOAuthFlow` drives Google's Authorization Code flow end-to-end: builds the consent URL, opens the system browser, boots a one-shot local `HTTPServer` to catch the redirect, validates the CSRF `state` token, and exchanges the code for tokens. |
-| 🔁 **Manual Token Refresh** | `refresh_access_token()` exchanges a stored `refresh_token` for a new `access_token` without user interaction, and wipes the token store automatically if Google reports the grant as revoked. |
+| 🔁 **Automatic Token Refresh** | `GoogleOAuthFlow.get_token()` refreshes expired tokens automatically. The standalone `refresh_access_token()` helper remains available; only an explicit invalid grant clears saved credentials. |
 | 🗄️ **Atomic Token Vault** | `FileTokenStore` persists tokens to a local JSON file by writing to a temp file and swapping it in with `os.replace()`, so a crash mid-write can never leave a corrupted token file. The file is `chmod 0600`. |
 | 🔐 **Multiple Auth Strategies** | `BearerTokenAuth`, `HeaderApiKeyAuth`, `QueryApiKeyAuth`, `HmacAuth` (SHA-256 request signing), and `OAuth2Auth` for wiring a `GoogleOAuthFlow` directly into a `requests.Session`. |
 | 🔁 **Automatic Retries** | `create_retry_adapter()` mounts an `HTTPAdapter` with exponential backoff on `429/500/502/503/504` onto every sync `BaseAPIClient` session (`raise_on_status=False`, so typed exceptions own the final failure). The async client re-implements the same policy natively on `httpx` (exponential backoff + jitter, `Retry-After` clamping at 300s). |
 | 🧭 **Predictive Rate-Limit Governor** | `PredictiveGovernor` learns each host's quota from response headers (GitHub-style `X-RateLimit-*` and IETF-draft `RateLimit-*`) and **paces requests proactively** — `time.sleep` (sync) / `await asyncio.sleep` (async) — before you burn the last call and eat a `429`. Thread-safe, per-host registry, tunable `safety_margin`. On by default; disable with `enable_governor=False`. |
-| 🧯 **Circuit Breaker (built-in)** | Every `BaseAPIClient` and `AsyncBaseAPIClient` ships with a thread-safe `CircuitBreaker` implementing `CLOSED → OPEN → HALF_OPEN`. Fails fast with `CircuitOpenError` (carrying `retry_after`) once `failure_threshold` consecutive failures are hit, then allows a single trial request after `recovery_timeout` to probe recovery. Also usable as a standalone `@breaker` decorator on any callable. Disable with `enable_circuit_breaker=False`. |
+| 🧯 **Circuit Breaker (built-in)** | Every `BaseAPIClient` and `AsyncBaseAPIClient` ships with a thread-safe `CircuitBreaker` implementing `CLOSED → OPEN → HALF_OPEN`. Fails fast with `CircuitOpenError` (carrying `retry_after`) once `failure_threshold` consecutive failures are hit, then allows a single trial call (including configured retries) after `recovery_timeout` to probe recovery. Also usable as a standalone `@breaker` decorator on synchronous callables. Disable with `enable_circuit_breaker=False`. |
 | 📄 **Smart Pagination** | `paginate()` auto-detects GitHub-style `Link` headers, Twitter-style `meta.next_token`, Gmail-style `messages` + `nextPageToken`, and Calendar-style `items` + `nextPageToken` — all as one lazy generator. |
 | ⚠️ **Typed Exceptions** | `RateLimitError` (with `retry_after`), `AuthenticationError` (401/403), `ClientError` (4xx), `ServerError` (5xx), `RequestTimeoutError`, `CircuitOpenError` — all inherit from `HakiAPIError`, which carries `status_code` and the original `response`. |
 | ⚡ **Async Client** | `AsyncBaseAPIClient` is a fully `async`/`await`, `httpx`-powered counterpart to `BaseAPIClient` — same exponential backoff on `429/500/502/503/504`, same governor + breaker wiring, same typed exception hierarchy, `Retry-After` clamping, SSRF-safe URL/endpoint validation, custom headers, and a max-response-size guard. |
@@ -170,7 +189,7 @@ with GoogleCalendarClient(token=token.access_token) as calendar:
         print(event.get("summary"))
 ```
 
-> **Note:** `get_token()` does **not** silently refresh an expired token — it re-runs the interactive consent flow when the stored token is missing or expired. If you want silent, non-interactive refreshes using a saved `refresh_token`, call `refresh_access_token()` from `hakiapi.core.oauth.refresh` explicitly (see [OAuth 2.0](#oauth-20-coreoauth) below).
+> **Note:** `get_token()` silently refreshes expired tokens with a refresh token. Missing or unrefreshable tokens require interactive consent unless `allow_interactive=False`, in which case an `OAuthFlowError` is raised.
 
 ### 2. Automatic Pagination (GitHub)
 
@@ -242,26 +261,32 @@ class MyGoogleClient(BaseAPIClient):
         )
 ```
 
-Expired but refreshable? Refresh silently without opening a browser — and if Google reports the grant as revoked, the store is wiped automatically so the next `get_token()` falls back to the interactive flow:
+`OAuth2Auth(flow)` calls `flow.get_token()` for each request. With
+`GoogleOAuthFlow`, valid tokens are reused and expired tokens are refreshed
+without opening a browser. No endpoint-specific refresh code is needed.
 
 ```python
-import os
-
-from hakiapi.core.oauth.refresh import refresh_access_token
-
-stored = oauth_flow.store.get_token()
-if stored is not None and stored.is_expired and stored.refresh_token:
-    token = refresh_access_token(
-        stored,
-        client_id=os.environ["GOOGLE_CLIENT_ID"],
-        client_secret=os.environ["GOOGLE_CLIENT_SECRET"],
-        store=oauth_flow.store,
-    )
-else:
-    token = oauth_flow.get_token()
+# Interactive consent is appropriate for local tools. For background services:
+oauth_flow = GoogleOAuthFlow(
+    client_id=client_id,
+    client_secret=client_secret,
+    scopes=scopes,
+    store=token_store,
+    allow_interactive=False,
+)
+token = oauth_flow.get_token()
 ```
 
-> `get_token()` itself never refreshes silently — it returns the cached token when valid, otherwise re-runs interactive consent (pass `force=True` to re-run consent unconditionally). Wire `refresh_access_token()` in yourself when you want non-interactive renewal.
+An explicit `invalid_grant` response clears the store. Interactive flows then
+request consent; background flows raise `OAuthFlowError`. Network failures,
+throttling, server errors, and malformed responses retain the saved token and
+propagate an error so the application can decide when to retry. `force=True`
+skips cache and refresh, but still respects `allow_interactive=False`.
+
+Bundled Gmail/Calendar constructors still accept raw access tokens. For automatic
+per-request refresh, use `BaseAPIClient` or a custom client with `OAuth2Auth`, as
+shown above. The requests authentication strategies are synchronous; they are
+not httpx authentication adapters.
 
 ---
 
@@ -271,14 +296,14 @@ Retries help you survive a failure. The governor helps you **avoid** one, and th
 
 ```mermaid
 flowchart LR
-    A[Your call<br/>client.get] --> B{Predictive<br/>Governor}
-    B -->|quota low? sleep first| C{Circuit<br/>Breaker}
+    A[Your call<br/>client.get] --> C{Circuit<br/>admission}
     C -->|OPEN? fail fast| X[CircuitOpenError<br/>+ retry_after]
-    C -->|CLOSED / HALF_OPEN| D[HTTP request<br/>+ retries]
+    C -->|admitted| B{Predictive<br/>Governor}
+    B -->|quota low? sleep first| D[HTTP request<br/>+ allowed retries]
     D --> E[Update governor<br/>from rate-limit headers]
     E --> F{Status?}
-    F -->|2xx / 4xx: healthy| G[breaker._on_success]
-    F -->|5xx / timeout /<br/>network error| H[breaker._on_failure]
+    F -->|2xx / 4xx: healthy| G[Record final success]
+    F -->|5xx / timeout /<br/>network error| H[Record final failure]
     G --> I[Return JSON / text<br/>or raise typed error]
     H --> I
 ```
@@ -354,14 +379,43 @@ from hakiapi.core.auth import BearerTokenAuth, HeaderApiKeyAuth, QueryApiKeyAuth
 
 ### Retry Engine (`core/retry.py` + async native retries)
 
-`create_retry_adapter()` builds an `HTTPAdapter` backed by `urllib3.util.Retry`:
+Both client constructors expose `max_retries`, `backoff_factor`, and
+`allowed_methods`. The adapter factory uses `total_retries` for its retry count.
 
-- **3 retries by default**, with an exponential `backoff_factor` of `1.0`.
-- Retries on `429, 500, 502, 503, 504` by default (configurable via `status_forcelist`; HTTP methods via `allowed_methods`).
-- `raise_on_status=False` — `urllib3` never raises on its own; HakiAPI's typed exceptions handle the final failure.
-- Mounted on both `http://` and `https://` for every sync `BaseAPIClient` session automatically.
+- Defaults preserve retries for all supported methods, including POST/PATCH.
+  For idempotent requests only, pass `allowed_methods=DEFAULT_RETRY_METHODS`;
+  this excludes POST/PATCH, including on transport errors.
+- The default retryable statuses are 429, 500, 502, 503, and 504.
+- Three retries means at most four attempts for a permitted method.
+- `allowed_methods=None` explicitly allows all supported methods; `[]` allows none.
+- Retryable bodies must be replayable. Restrict retries for streaming or
+  non-idempotent writes unless you can reproduce the body and prevent duplicate effects.
 
-The async client can't mount a `urllib3` adapter onto `httpx`, so it re-implements the same policy inside `_request()`: exponential backoff (`backoff_factor * 2**attempt` plus jitter) on `429/500/502/503/504` plus `httpx.TimeoutException` / `httpx.RequestError`, up to `max_retries` (default 3, `backoff_factor` default 0.5). A valid `Retry-After` header on a `429` sleeps exactly that long (clamped to 300s) instead of the backoff curve.
+```python
+from hakiapi import BaseAPIClient
+from hakiapi.core.retry import DEFAULT_RETRY_METHODS
+
+# Only when this API supports idempotency keys for repeated POSTs:
+client = BaseAPIClient(
+    "https://api.example.com",
+    max_retries=3,
+    allowed_methods=DEFAULT_RETRY_METHODS | {"POST"},
+)
+with client:
+    result = client.post(
+        "jobs", json={"name": "example"},
+        headers={"Idempotency-Key": "stable-key-for-this-operation"},
+    )
+```
+
+The synchronous transport uses [urllib3 Retry](https://urllib3.readthedocs.io/en/stable/reference/urllib3.util.html),
+with `backoff_factor=1.0`, `raise_on_status=False`, and urllib3's Retry-After handling.
+The async transport uses its own loop, `backoff_factor=0.5`, exponential backoff
+plus jitter, and numeric Retry-After values capped at 300 seconds; it ignores
+HTTP-date values. Sync urllib3 can also retry 413 when Retry-After is present.
+These transport details remain different; method policy and logical circuit
+failure counting are consistent. Sync governor headers are observed after the
+adapter completes; async governor headers are observed after each attempt.
 
 ### Predictive Governor (`core/governor.py`)
 
@@ -415,13 +469,17 @@ def get_user(user_id: str):
 try:
     get_user("torvalds")
 except CircuitOpenError as e:
-    print(f"Downstream is unhealthy — retry in {e.retry_after:.1f}s")
+    print(f"Circuit unavailable; retry_after={e.retry_after}")
 ```
 
 Built-in wiring (both sync and async `_request()`):
 
 1. **Pre-flight check** — if the breaker `state == OPEN`, raise `CircuitOpenError(retry_after=cooldown_left)` without touching the network.
-2. **Failure tracking** — timeouts, network errors, and `5xx` responses call `_on_failure()`. (Async treats `4xx`/`2xx` as "server is alive" → `_on_success()`; sync resets on any non-`5xx` that reaches response handling.)
+2. **Failure tracking** — a final timeout, transport error, or `5xx` counts once
+   after retries finish. A final non-`5xx` response (including 401/403/429) resets
+   the counter. Errors during local validation/authentication and cancellations
+   release the permit without recording a health verdict. Results from requests
+   admitted before the circuit opened cannot change a newer recovery cycle.
 3. **Tuning / opt-out** — pass `circuit_breaker=CircuitBreaker(...)` or `enable_circuit_breaker=False` to either client constructor.
 
 State machine reference:
@@ -430,12 +488,12 @@ State machine reference:
 |---|---|
 | **`CLOSED`** | Normal operation. Requests pass through; a successful call resets the failure counter. |
 | **`OPEN`** | Failing fast. Every call is blocked instantly with `CircuitOpenError` (no call is made to the wrapped function) until `recovery_timeout` seconds have elapsed. |
-| **`HALF_OPEN`** | Testing recovery. Once the timeout elapses, a single trial request is allowed through — success closes the circuit and resets the counter, failure reopens it immediately and restarts the cooldown. |
+| **`HALF_OPEN`** | Testing recovery. Once the timeout elapses, a single trial call (including configured retries) is allowed through — success closes the circuit and resets the counter, failure reopens it immediately and restarts the cooldown. |
 
 - **Thread-safe.** All state transitions and counters are guarded by a single `threading.Lock`, so one `CircuitBreaker` instance can safely protect a callable shared across threads.
 - **Lazy state evaluation.** The `OPEN → HALF_OPEN` transition happens the moment `state` is read (or a wrapped call is made) after `recovery_timeout` has elapsed — there's no background timer or polling thread.
-- **`CircuitOpenError`** inherits from `HakiAPIError` and carries `retry_after` (seconds remaining in the cooldown, clamped to `>= 0`), so callers can back off intelligently instead of guessing.
-- **Configurable failure scope.** `expected_exceptions` controls which exception types trip the breaker — defaults to `HakiAPIError`, so unrelated exceptions (e.g. a `ValueError` from bad input) pass straight through without affecting circuit state.
+- **`CircuitOpenError`** carries `retry_after` during cooldown. It is `None` when a recovery probe is already running, since its completion time is unknown.
+- **Decorator failure scope.** `expected_exceptions` controls the synchronous `@breaker` decorator only. Built-in HTTP clients use the transport/status policy above. The decorator must not be used on `async def` functions.
 - **Self-clamping configuration.** `failure_threshold` is floored at `1` and `recovery_timeout` at `0.1` seconds, so a misconfigured `0` or negative value can't accidentally create a circuit that never opens or reopens instantly forever.
 
 ### Async Client (`core/async_base_client.py`)
@@ -459,11 +517,11 @@ async with AsyncBaseAPIClient(
     created = await client.post("/resource", json={"name": "haki"})
 ```
 
-- **Same resilience stack.** Governor pacing (`await asyncio.sleep`), breaker pre-flight + tracking, and native retry/backoff all run inside the async `_request()` loop.
+- **Same resilience stack.** One breaker permit covers the entire logical call, including its retry loop. Governor pacing uses `await asyncio.sleep`; cancelling a call releases any recovery reservation.
 - **`Retry-After`-aware.** A `429` with a valid `Retry-After` header sleeps for exactly that long (clamped to 300s) instead of the backoff curve; HTTP-date formats are ignored safely.
 - **Same typed exception hierarchy.** Imported from the same `hakiapi.core.exceptions` module — one `except` block covers both clients.
 - **SSRF-safe.** `base_url` must be `http(s)` with a real host (validated at construction); every `endpoint` must be a relative path — absolute or protocol-relative values raise `ValueError`. Redirects are never followed automatically (`follow_redirects=False`).
-- **Response-size guard.** Bodies larger than `max_response_bytes` raise `HakiAPIError` before being handed back, checked against `Content-Length` when present.
+- **Response-size guard.** Bodies larger than `max_response_bytes` raise `HakiAPIError` before being handed back. Both decoded body size and `Content-Length` are checked, including compressed responses. This check runs after buffering the response; it is not a streaming memory limit.
 - **Strict methods.** `GET/POST/PUT/DELETE/PATCH/HEAD/OPTIONS` accepted; anything else raises `ValueError`. (`get/post/put/delete/patch` helpers cover the common five; the rest go through `_request()`.)
 - **Lifecycle.** `async with ...` calls `close()` (which awaits `httpx.AsyncClient.aclose()`) on exit; `close()` is idempotent. `repr()` is safe (`AsyncBaseAPIClient(base_url=...)`).
 - **`get`, `post`, `put`, `delete`, `patch`** all `await` through the same `_request()` pipeline and accept `raw_response=True` for the raw `httpx.Response`.
@@ -482,7 +540,7 @@ async with AsyncBaseAPIClient(
 | `{"items": [...], "nextPageToken": ...}` (Calendar-style) | `items` | `nextPageToken` |
 | `{"resultSizeEstimate": 0}` (Gmail empty result) | — | stops cleanly, no error |
 
-Any other shape raises `ValueError("Unexpected pagination response: ...")`. Pass `max_pages` to cap how many pages are fetched. GitHub `Link`-header pagination follows the `next` URL's path + query automatically.
+Any other shape raises `ValueError("Unexpected pagination response: ...")`. Pass `max_pages` to cap how many pages are fetched. Link pagination resolves relative URLs, preserves duplicate and blank query parameters, and rejects targets outside the client's origin/base path. Unknown response bodies are not printed.
 
 Use it directly in your own clients — no subclassing required:
 
@@ -496,31 +554,38 @@ with BaseAPIClient(base_url="https://api.github.com") as client:
         print(repo["full_name"])
 ```
 
+The asynchronous API supports the same response shapes and `max_pages` option:
+
+```python
+from hakiapi import AsyncBaseAPIClient
+from hakiapi.core.paginator import async_paginate
+
+async with AsyncBaseAPIClient("https://api.example.com/v1") as client:
+    async for item in async_paginate(client, "items", max_pages=3):
+        print(item)
+```
+
+Both iterators fetch on demand. Async pagination closes each buffered page before
+yielding items, does not prefetch the next page, and leaves the client lifecycle
+to the caller. Use `max_pages` when interacting with APIs that may return repeated
+continuation tokens.
+
 ### OAuth 2.0 (`core/oauth/`)
 
 The OAuth engine is split into three independent pieces:
 
 - **`token_store.py`** — `OAuthToken` (a dataclass with `access_token`, `refresh_token`, `expires_at`, `scopes`, and an `is_expired` property with a 30-second leeway buffer) and the `TokenStore` abstract base class (`get_token` / `save_token` / `delete_token`). `FileTokenStore` is the concrete implementation: it serializes tokens to JSON, writes atomically via a temp file + `os.replace()`, creates parent dirs as needed, rejects empty files (`None`) and invalid JSON (`ValueError`), and sets `0600` permissions on the file.
-- **`google.py`** — `GoogleOAuthFlow` drives the full interactive Authorization Code flow: builds the consent URL (`access_type=offline`, `prompt=consent` to force a refresh token on every run), opens it with `webbrowser.open()`, boots a one-shot `http.server.HTTPServer` on `localhost:<redirect_port>` to catch the redirect, validates the CSRF `state` parameter, and exchanges the authorization code for tokens via a direct POST to Google's token endpoint. Raises `OAuthFlowError` on denial, timeout, port conflicts, a `state` mismatch, or a failed exchange. `get_token(force=False)` returns the cached token when valid; `force=True` re-runs consent unconditionally.
-- **`refresh.py`** — `refresh_access_token(token, client_id, client_secret, store)` is a standalone function that exchanges a saved `refresh_token` for a new `access_token` without opening a browser. If Google rejects the refresh (revoked/invalid grant), it calls `store.delete_token()` so the next `get_token()` call cleanly falls back to the interactive flow. Requires the stored token to carry a `refresh_token` (raises `ValueError` otherwise); preserves the old refresh token and scopes when Google doesn't return new ones.
+- **`google.py`** — `GoogleOAuthFlow` drives the full interactive Authorization Code flow: builds the consent URL (`access_type=offline`, `prompt=consent` to force a refresh token on every run), opens it with `webbrowser.open()`, boots a one-shot `http.server.HTTPServer` on `localhost:<redirect_port>` to catch the redirect, validates the CSRF `state` parameter, and exchanges the authorization code for tokens via a direct POST to Google's token endpoint. Raises `OAuthFlowError` on denial, timeout, port conflicts, a `state` mismatch, or a failed exchange. `get_token(force=False)` reuses valid tokens, refreshes expired tokens when possible, and requests consent only when needed and allowed. `force=True` bypasses cache and refresh.
+- **`refresh.py`** — `refresh_access_token(token, client_id, client_secret, store)` is a standalone function that exchanges a saved `refresh_token` for a new `access_token` without opening a browser. A 400/401 `invalid_grant` response clears the store; other failures preserve it. `get_token()` falls back to consent only when interactive authorization is allowed. Requires the stored token to carry a `refresh_token` (raises `ValueError` otherwise); preserves the old refresh token and scopes when Google doesn't return new ones.
 
-```python
-from hakiapi.core.oauth.refresh import refresh_access_token
-
-current = flow.store.get_token()
-if current and current.refresh_token:
-    try:
-        current = refresh_access_token(
-            current,
-            client_id="...",
-            client_secret="...",
-            store=flow.store,  # updated in place on success, wiped on revocation
-        )
-    except Exception:
-        current = flow.get_token()  # fall back to interactive consent
-```
-
-These three pieces are intentionally decoupled — `GoogleOAuthFlow.get_token()` only checks expiry and re-runs the interactive flow if needed; wiring in silent refreshes via `refresh_access_token()` is left to the caller (or to `OAuth2Auth`, once you build that logic into your own `flow` object).
+`get_token()` serializes token loading, refresh, and consent through one flow
+instance so concurrent threads do not refresh the same token repeatedly. Reuse
+that instance within a process. File writes are atomic, but separate flow
+instances/processes do not share a refresh lock; use a coordinated TokenStore
+and external locking if multiple processes share rotating refresh credentials.
+The standalone `refresh_access_token()` remains available for callers that manage
+their own lifecycle. Google describes refresh tokens in its
+[offline access documentation](https://developers.google.com/identity/protocols/oauth2/web-server#offline).
 
 `OAuthFlowError` (raised for denial, timeout, port conflicts, `state` mismatch, or failed exchange/refresh) inherits from `HakiAPIError`, so a single `except HakiAPIError` covers both transport and OAuth failures.
 
@@ -744,7 +809,7 @@ hakiapi/
 │   ├── circuit_breaker.py      # CircuitBreaker — CLOSED/OPEN/HALF_OPEN fail-fast decorator + built-in wiring
 │   ├── paginator.py            # paginate() — Link-header + token-based pagination
 │   ├── base_client.py          # BaseAPIClient — session, retries, governor, breaker, exception mapping
-│   ├── async_base_client.py    # AsyncBaseAPIClient — httpx-based async counterpart (same guarantees)
+│   ├── async_base_client.py    # AsyncBaseAPIClient — httpx-based async counterpart (shared method/circuit policy; transport differences documented)
 │   └── exceptions.py           # HakiAPIError hierarchy (+ CircuitOpenError lives in circuit_breaker.py)
 │
 └── clients/
@@ -761,11 +826,11 @@ flowchart TB
         E[endpoints]
     end
     E --> R["_request() in base_client / async_base_client"]
-    R --> G["governor.get_wait_time → sleep if needed"]
-    G --> C["breaker.state check → fail fast if OPEN"]
-    C --> H["HTTP (requests / httpx) + retries"]
+    R --> C["breaker.acquire → fail fast or reserve recovery probe"]
+    C --> G["governor.get_wait_time → sleep if needed"]
+    G --> H["HTTP (requests / httpx) + retries for allowed methods"]
     H --> U["governor.update_from_headers"]
-    U --> B["breaker._on_success / _on_failure"]
+    U --> B["breaker.release → record final call outcome"]
     B --> X["typed exception or parsed body"]
 ```
 
@@ -786,25 +851,36 @@ flowchart TB
 
 ```bash
 pip install -e ".[dev,async]"
-ruff check hakiapi tests
-ruff format --check hakiapi tests
+ruff check hakiapi tests scripts
+ruff format --check hakiapi tests scripts
 pytest
 mypy hakiapi
 bandit -r hakiapi -q
 pip-audit
 ```
 
-* ✅ **382 tests passing, 93.25% coverage (gate ≥85%)** — verified locally on Python 3.14; CI runs matrix `3.10–3.14` via `.github/workflows/ci.yml`
+* ✅ **526 tests passing, 95.48% coverage (gate ≥85%)** — tests verified locally on Python 3.11, 3.12, and 3.14, with coverage measured on 3.14; CI runs matrix `3.10–3.14` via `.github/workflows/ci.yml`
 * ✅ Lint: moderate Ruff (`E,F,I,UP,B,SIM`, line-length 88, py310) + `ruff format`; auto-fix locally with `ruff check --fix` + `ruff format`, CI enforces `--check` fail
 * ✅ Types: `mypy hakiapi` clean (`asyncio_mode=strict` for tests)
 * ✅ Security: `bandit` clean (2 `nosec` false positives: `B311` retry jitter in `async_base_client.py`, `B105` public OAuth URL in `oauth/google.py`); `pip-audit` in CI
-* ✅ Core framework covered: `auth` (33), `retry` (25), `circuit_breaker` (19), `governor` (7), `paginator` (22), `base_client` (72), `async_base_client` (35), `exceptions` (21)
-* ✅ `AsyncBaseAPIClient` covered end-to-end via `httpx.MockTransport` — success paths, retry/backoff, `Retry-After` handling, timeouts, SSRF/endpoint validation, response-size limits, governor + breaker integration, and context-manager lifecycle
-* ✅ `CircuitBreaker` covered end-to-end — standalone state transitions (`CLOSED → OPEN → HALF_OPEN`), threshold clamping, `retry_after` calculation, success-resets-counter behavior, unexpected-exception passthrough (with `time.monotonic` mocked), plus integration tests proving both sync and async clients track failures, fast-fail when OPEN, and reset on success
-* ✅ `PredictiveGovernor` covered — no-state passthrough, safety-margin gating, wait-time math, stale-reset recovery, GitHub + IETF header parsing (case-insensitive), unknown-header tolerance, plus `governer` shim deprecation test (1)
-* ✅ Full OAuth 2.0 engine covered: `google.py` interactive flow (18), `refresh.py` silent refresh (5), fully mocked
-* ✅ `FileTokenStore` atomic-write behavior covered (37)
-* ✅ `GitHubClient` (42), `GmailClient` (13), `GoogleCalendarClient` (32) covered
+* Regression coverage includes actual urllib3 retry execution with mocked transport,
+  method opt-in/opt-out, final-call failure counting, concurrent recovery admission,
+  stale outcomes, async cancellation, token refresh concurrency, revoked grants,
+  transient failures, and sync/async pagination parity.
+* CI builds source and wheel distributions and installs the wheel into separate
+  sync-only and async virtual environments on Python 3.10 and 3.14. The smoke test
+  runs outside the checkout with isolated imports and verifies `pip check`, public
+  imports, the optional-dependency error, and the `py.typed` marker.
+
+To repeat the packaging check locally:
+
+```bash
+python -m build
+python scripts/check_installation.py dist/hakiapi-*.whl
+```
+
+Use a directory containing only the wheel you want to test. Add
+`--wheelhouse /path/to/wheels` to install dependencies offline.
 
 > **Note:** async tests require `pytest-asyncio` (included in the `dev` extra). If you run `pytest` with a bare environment and see `async def functions are not natively supported`, install the dev extra first.
 
@@ -818,7 +894,7 @@ pip-audit
 | `async def functions are not natively supported` under `pytest` | Missing `pytest-asyncio` → `pip install hakiapi[dev]` |
 | `OAuthFlowError: Couldn't start the local server on port 8765` | Port already in use → pass a free `redirect_port=` **and** register `http://localhost:<port>/` as an authorized redirect URI in Google Cloud Console |
 | `OAuthFlowError: ... 'state' ... didn't match` | Forged or stale redirect → abort is intentional; re-run `get_token(force=True)` for a fresh `state` |
-| Token keeps expiring mid-session | `get_token()` doesn't auto-refresh → call `refresh_access_token()` when `token.is_expired` (30s leeway) and a `refresh_token` exists |
+| Token keeps expiring mid-session | Use `OAuth2Auth(flow)` for each request; passing a raw access-token string will not refresh it. Check that the saved token includes a refresh token |
 | `RateLimitError` despite the governor | Governor only learns from `X-RateLimit-*` / `RateLimit-*` headers; APIs without those headers can't be paced proactively — raise `safety_margin` or catch `RateLimitError.retry_after` and sleep |
 | `CircuitOpenError` on every call | Breaker is in cooldown after `failure_threshold` consecutive 5xx/timeouts → back off for `e.retry_after` seconds; inspect `client.circuit_breaker.state`; disable per-client with `enable_circuit_breaker=False` for local mocks |
 | `ValueError: endpoint must be a relative path` (async) | Absolute/protocol-relative endpoint → pass a relative path (`"users/me"`, not `"https://..."`); sync client joins `base_url + endpoint` without this guard |
@@ -851,7 +927,8 @@ pip-audit
 
 * [ ] Stripe client
 * [ ] Twitter/X client
-* [ ] Wire automatic silent refresh into `GoogleOAuthFlow.get_token()`
+* [x] Automatic silent refresh in `GoogleOAuthFlow.get_token()` (unreleased)
+* [x] Async pagination and concurrent circuit recovery protection (unreleased)
 * [ ] Async versions of `GitHubClient` / `GmailClient` / `GoogleCalendarClient` on top of `AsyncBaseAPIClient`
 * [ ] Plugin system
 * [ ] Remove deprecated `hakiapi.core.governer` shim (use `hakiapi.core.governor`)

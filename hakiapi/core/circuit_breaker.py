@@ -3,7 +3,9 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from enum import Enum
+from functools import wraps
 from typing import Any, TypeVar
 
 from .exceptions import HakiAPIError
@@ -30,6 +32,13 @@ class CircuitOpenError(HakiAPIError):
         self.retry_after = retry_after
 
 
+@dataclass
+class _Permit:
+    generation: int
+    probe: bool
+    completed: bool = False
+
+
 class CircuitBreaker:
     """
     Thread-safe implementation of the Circuit Breaker pattern.
@@ -51,6 +60,8 @@ class CircuitBreaker:
         self._failure_count = 0
         self._last_failure_time = 0.0
         self._lock = threading.Lock()
+        self._generation = 0
+        self._probe_in_flight = False
 
     @property
     def state(self) -> CircuitState:
@@ -63,51 +74,66 @@ class CircuitBreaker:
                 self._state = CircuitState.HALF_OPEN
             return self._state
 
+    def acquire(self) -> _Permit:
+        """Atomically admit a call, reserving the sole HALF_OPEN probe."""
+        with self._lock:
+            now = time.monotonic()
+            if self._state == CircuitState.OPEN:
+                remaining = self.recovery_timeout - (now - self._last_failure_time)
+                if remaining > 0:
+                    raise CircuitOpenError(retry_after=remaining)
+                self._state = CircuitState.HALF_OPEN
+            probe = self._state == CircuitState.HALF_OPEN
+            if probe and self._probe_in_flight:
+                raise CircuitOpenError("Circuit recovery probe is already in progress.")
+            if probe:
+                self._probe_in_flight = True
+            return _Permit(self._generation, probe)
+
+    def release(self, permit: _Permit, success: bool | None = None) -> None:
+        """Record a call's final outcome once; None abandons it without a verdict.
+
+        Results from calls admitted before an OPEN transition cannot close or
+        otherwise change a newer circuit generation.
+        """
+        with self._lock:
+            if permit.completed:
+                return
+            permit.completed = True
+            if permit.generation != self._generation:
+                return
+            if permit.probe:
+                self._probe_in_flight = False
+            if success is None:
+                return
+            if success:
+                self._failure_count = 0
+                if permit.probe:
+                    self._state = CircuitState.CLOSED
+                    self._generation += 1
+            else:
+                self._failure_count += 1
+                if permit.probe or self._failure_count >= self.failure_threshold:
+                    self._state = CircuitState.OPEN
+                    self._last_failure_time = time.monotonic()
+                    self._generation += 1
+                    self._probe_in_flight = False
+
     def __call__(self, func: Callable[..., T]) -> Callable[..., T]:
-        """Decorator support for wrapping synchronous methods/functions."""
+        """Wrap a synchronous function; always release an abandoned probe."""
 
+        @wraps(func)
         def wrapper(*args: Any, **kwargs: Any) -> T:
-            current_state = self.state
-
-            if current_state == CircuitState.OPEN:
-                remaining_cooldown = self.recovery_timeout - (
-                    time.monotonic() - self._last_failure_time
-                )
-                raise CircuitOpenError(
-                    message=f"Circuit OPEN. Fast-failing {func.__name__}.",
-                    retry_after=max(0.0, remaining_cooldown),
-                )
-
+            permit = self.acquire()
             try:
                 result = func(*args, **kwargs)
-                self._on_success()
-                return result
             except self.expected_exceptions:
-                self._on_failure()
+                self.release(permit, success=False)
                 raise
+            else:
+                self.release(permit, success=True)
+                return result
+            finally:
+                self.release(permit)
 
         return wrapper
-
-    def _on_success(self) -> None:
-        with self._lock:
-            if self._state == CircuitState.HALF_OPEN:
-                # Recovery successful, close the circuit
-                self._state = CircuitState.CLOSED
-                self._failure_count = 0
-            elif self._state == CircuitState.CLOSED:
-                # Reset failure count on normal success
-                self._failure_count = 0
-
-    def _on_failure(self) -> None:
-        with self._lock:
-            self._failure_count += 1
-            self._last_failure_time = time.monotonic()
-
-            if self._state == CircuitState.HALF_OPEN:
-                # Trial request failed, reopen the circuit immediately
-                self._state = CircuitState.OPEN
-            elif (
-                self._state == CircuitState.CLOSED
-                and self._failure_count >= self.failure_threshold
-            ):
-                self._state = CircuitState.OPEN

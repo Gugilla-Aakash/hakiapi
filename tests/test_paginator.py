@@ -28,6 +28,7 @@ class FakeResponse:
 @pytest.fixture
 def mock_client() -> MagicMock:
     client = MagicMock()
+    client.base_url = "https://api.github.com"
     return client
 
 

@@ -42,7 +42,7 @@ try:
             events_found = True
             summary = event.get("summary", "Untitled Event")
 
-            # Google Calendar events have either 'dateTime' (specific time) or 'date' (all-day event)
+            # Events have 'dateTime' (specific time) or 'date' (all-day event).
             start_info = event.get("start", {})
             start_time = start_info.get("dateTime") or start_info.get(
                 "date", "Unknown Time"
